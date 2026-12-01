@@ -9,17 +9,31 @@ import { MODEL, FALLBACK_OPTIONS } from "./config.js";
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["subject", "summary", "cheat_sheet", "problems", "topics"],
+  required: ["subject", "summary", "cheat_sheet", "materials", "problems", "topics"],
   properties: {
     subject: { type: "string" },
     summary: { type: "string" },
     cheat_sheet: { type: "string" },
+    materials: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["material", "kind", "minutes", "total_points"],
+        properties: {
+          material: { type: "integer" },
+          kind: { type: "string", enum: ["exam", "homework", "notes", "other"] },
+          minutes: { type: "integer" },
+          total_points: { type: "integer" },
+        },
+      },
+    },
     problems: {
       type: "array",
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["label", "title", "statement", "topic", "material", "page", "has_figure", "reference_answer"],
+        required: ["label", "title", "statement", "topic", "material", "page", "has_figure", "points", "reference_answer"],
         properties: {
           label: { type: "string" },
           title: { type: "string" },
@@ -28,6 +42,7 @@ const SCHEMA = {
           material: { type: "integer" },
           page: { type: "integer" },
           has_figure: { type: "boolean" },
+          points: { type: "integer" },
           reference_answer: { type: "string" },
         },
       },
@@ -44,6 +59,10 @@ Return:
 - subject: the course subject, e.g. "Physics: kinematics" or "Calculus II".
 - summary: one sentence describing what the materials are.
 - cheat_sheet: a compact reference of what the materials teach, in Markdown with LaTeX math, at most about 300 words. Include key formulas, definitions, notation and sign conventions, units, and any methods or tips the materials emphasize. Do not include solutions to the problems. If the materials are only problems, list the formulas and concepts they rely on.
+- materials: one entry per material.
+  - kind: "exam" for exams, midterms, finals, and quizzes (including practice or past exams), "homework" for problem sets and assignments, "notes" for lecture notes, slides, and textbook pages, otherwise "other".
+  - minutes: the time limit if the material states one, otherwise 0.
+  - total_points: the total points if stated or if every problem has points, otherwise 0.
 - problems: every problem or question a student could work through, in the order they appear.
   - label: the number as printed ("3", "4b", "Q2"). If unnumbered, number them in order.
   - title: a short name for what it asks, 3 to 7 words.
@@ -52,6 +71,7 @@ Return:
   - material: the N of the material it came from.
   - page: the 1-based page number within that material if it is a PDF, otherwise 0.
   - has_figure: true only if solving it requires seeing a diagram, graph, or picture.
+  - points: the points it's worth if printed (sum the sub-parts), otherwise 0.
   - reference_answer: if the materials include an answer key or worked solution for this problem, the final answer(s) with units, briefly. Otherwise an empty string. Never put this anywhere else.
   - Worked examples in lecture notes count as problems only if they could be attempted on their own.
 - topics: the key concepts the materials cover, 3 to 10 short items.

@@ -99,6 +99,12 @@
         <div id="topicList" class="chips"></div>
       </section>
 
+      <section id="examsSection" hidden>
+        <h3>Practice exams</h3>
+        <ul id="examList" class="exam-list"></ul>
+        <button id="createExamBtn" type="button" class="create-exam">Create practice exam</button>
+      </section>
+
       <section id="materialsSection" hidden>
         <h3>Materials</h3>
         <ul id="materialsList" class="materials-list"></ul>
@@ -108,10 +114,14 @@
     <div class="main" id="mainPane">
       <div id="problemBar" hidden>
         <span id="problemBarLabel"></span>
-        <button id="doneNextBtn" type="button" class="primary">✓ Done · Next problem</button>
+        <span class="problem-bar-actions">
+          <button id="visualizeBtn" type="button" title="Ask for an interactive simulation of the idea behind this problem">Visualize</button>
+          <button id="doneNextBtn" type="button" class="primary">✓ Done · Next problem</button>
+        </span>
       </div>
 
       <main id="log" aria-live="polite"></main>
+      <section id="examView" aria-live="polite"></section>
 
       <footer>
         <div id="unsupported" class="banner" hidden>
@@ -147,6 +157,27 @@
       </footer>
     </div>
   </div>
+
+  <dialog id="examDialog" class="sheet" aria-labelledby="examDialogTitle">
+    <form method="dialog" id="examForm">
+      <h2 id="examDialogTitle">Create a practice exam</h2>
+      <p class="muted">I'll compare your past exams, find the topics and problem styles that keep showing up, and write a new exam with what's most likely to come up next. Every answer key is double-checked by an independent solve.</p>
+      <fieldset id="examSources"></fieldset>
+      <p id="examSourcesError" class="error-text" hidden>Pick at least one past exam.</p>
+      <label class="row toggle">
+        <span>
+          <strong>Also cover new material</strong>
+          <small>Add up to 2 problems on topics from your notes and homework that haven't been on an exam yet.</small>
+        </span>
+        <input type="checkbox" id="examUseNotes" class="switch" role="switch" checked />
+      </label>
+      <p class="muted small">Takes about a minute. Usually costs about $0.20 to $0.50, more for long exams.</p>
+      <div class="sheet-actions">
+        <button type="submit" value="cancel" formnovalidate>Cancel</button>
+        <button type="submit" value="create" class="primary">Create exam</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="js/main.js"></script>
 </body>

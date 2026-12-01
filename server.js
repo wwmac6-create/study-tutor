@@ -6,6 +6,7 @@ import { MODEL, FALLBACK_OPTIONS, PRICES } from "./config.js";
 import { TUTOR_PROMPT, MODE_NOTES } from "./prompts.js";
 import { filesToBlocks, uploadPdfPage, deleteFiles, hashUpload, UploadError } from "./files.js";
 import { extractProblems } from "./extract.js";
+import { buildPracticeExam, gradeExam } from "./exam.js";
 import { loadSession, saveSession, saveOriginal, readOriginal, deleteSessionData, listSessionIds } from "./store.js";
 
 const PORT = process.env.PORT || 3000;
@@ -49,6 +50,7 @@ function newSession() {
     topics: [],
     subject: "",
     cheatSheets: [],
+    exams: [], // practice exams
     currentProblemId: null,
     fileIds: [],
     fileHashes: new Set(),
@@ -63,6 +65,7 @@ async function getSession(id) {
     s = (await loadSession(id)) ?? newSession();
     sessions.set(id, s);
   }
+  s.exams ??= []; // sessions saved before practice exams existed
   s.lastUsed = Date.now();
   return s;
 }
@@ -103,17 +106,35 @@ setInterval(() => {
 
 const isValidId = (id) => typeof id === "string" && /^[\w-]{8,64}$/.test(id);
 
+// Practice exams as the browser sees them. Solutions and answers stay hidden until the exam is graded.
+function publicExam(x) {
+  const graded = x.status === "graded";
+  return {
+    id: x.id, createdAt: x.createdAt, title: x.title, summary: x.summary, topics: x.topics, minutes: x.minutes,
+    sourceNames: x.sourceNames, dropped: x.dropped, status: x.status, attempt: x.attempt,
+    problems: x.problems.map((p) => ({
+      id: p.id, title: p.title, statement: p.statement, topic: p.topic, points: p.points, difficulty: p.difficulty,
+      why: p.why, from_notes: p.from_notes, reviewProblemId: p.reviewProblemId ?? null,
+      ...(graded ? { solution: p.solution, final_answer: p.final_answer } : {}),
+    })),
+  };
+}
+
+// Sessions created before materials were classified: guess from the file name.
+const guessType = (name) => (/exam|midterm|final|quiz|test/i.test(name) ? "exam" : "other");
+
 // What the browser gets. Reference answers and file ids stay on the server.
 const publicProblem = ({ id, label, title, statement, topic, source, status, has_figure }) =>
   ({ id, label, title, statement, topic, source, status, has_figure });
 const publicState = (s) => ({
   title: sessionTitle(s),
   subject: s.subject,
-  materials: s.materials.map(({ name, kind }) => ({ name, kind })),
+  materials: s.materials.map(({ name, kind, type, minutes }, index) => ({ index, name, kind, type: type ?? guessType(name), minutes: minutes ?? 0 })),
   problems: s.problems.map(publicProblem),
   topics: s.topics,
   currentProblemId: s.currentProblemId,
   transcript: s.transcript,
+  exams: (s.exams ?? []).map(publicExam),
   usage: s.usage,
 });
 
@@ -218,10 +239,14 @@ app.post("/api/materials", async (req, res) => {
     recordUsage(sessionId, session, "extract", usage);
 
     const offset = session.materials.length;
-    for (const { record } of items) {
+    items.forEach(({ record }, i) => {
+      const info = result.materials?.find((m) => m.material === i + 1);
+      record.type = info?.kind ?? "other"; // exam | homework | notes | other
+      record.minutes = info?.minutes ?? 0;
+      record.totalPoints = info?.total_points ?? 0;
       session.materials.push(record);
       session.fileHashes.add(record.hash);
-    }
+    });
     session.subject ||= result.subject;
     const names = items.map((i) => i.record.name).join(", ");
     if (result.cheat_sheet.trim()) {
@@ -259,6 +284,7 @@ app.post("/api/materials", async (req, res) => {
         materialIndex,
         page: p.page,
         has_figure: p.has_figure,
+        points: p.points ?? 0,
         reference_answer: p.reference_answer,
       });
       added++;
@@ -270,6 +296,156 @@ app.post("/api/materials", async (req, res) => {
   } finally {
     session.extracting = false;
   }
+});
+
+// ---------- Practice exams ----------
+async function examFor(req, res) {
+  const { sessionId } = req.body ?? {};
+  if (!isValidId(sessionId)) return res.status(400).json({ error: "Invalid sessionId" }), null;
+  const session = await getSession(sessionId);
+  const exam = session.exams.find((x) => x.id === req.params.examId);
+  if (!exam) return res.status(404).json({ error: "No such practice exam" }), null;
+  return { session, exam, sessionId };
+}
+
+const cleanAnswers = (answers, exam) =>
+  Object.fromEntries(
+    exam.problems.filter((p) => typeof answers?.[p.id] === "string").map((p) => [p.id, answers[p.id].slice(0, 10000)]),
+  );
+
+// Build one (streams progress as Server-Sent Events: analyze → blueprint → write → verify → done).
+app.post("/api/exams", async (req, res) => {
+  const { sessionId, materialIndexes, useNotes = true } = req.body ?? {};
+  if (!isValidId(sessionId)) return res.status(400).json({ error: "Invalid sessionId" });
+  const session = await getSession(sessionId);
+  const picked = [...new Set(Array.isArray(materialIndexes) ? materialIndexes : [])].filter(
+    (i) => Number.isInteger(i) && session.materials[i],
+  );
+  const exams = picked
+    .map((i, k) => {
+      const m = session.materials[i];
+      const problems = session.problems
+        .filter((p) => p.materialIndex === i)
+        .map((p) => ({ ref: `E${k + 1}-${p.label}`, label: p.label, title: p.title, statement: p.statement, topic: p.topic, points: p.points ?? 0 }));
+      return { name: m.name, minutes: m.minutes ?? 0, totalPoints: m.totalPoints ?? 0, problems };
+    })
+    .filter((e) => e.problems.length);
+  if (!exams.length) return res.status(400).json({ error: "Pick at least one uploaded exam that has problems in it." });
+  if (session.buildingExam) return res.status(409).json({ error: "Already building a practice exam" });
+  session.buildingExam = true;
+
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  const send = (event, data) => !res.writableEnded && res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+  const otherProblems = session.problems
+    .filter((p) => !picked.includes(p.materialIndex))
+    .map((p, n) => ({ ref: `H${n + 1}`, title: p.title, topic: p.topic, statement: p.statement }));
+  try {
+    // Keeps running (and saves the result) even if the browser disconnects.
+    const exam = await buildPracticeExam(client, {
+      exams,
+      extras: { useNotes: Boolean(useNotes), cheatSheets: session.cheatSheets.map((c) => c.text), otherProblems },
+      onProgress: (p) => send("progress", p),
+      onUsage: (kind, usage) => recordUsage(sessionId, session, kind, usage),
+    });
+    // Number repeats so they're easy to tell apart: "Practice Midterm 2 (predicted) #2".
+    const sameTitle = session.exams.filter((x) => x.title === exam.title || x.title.startsWith(`${exam.title} #`)).length;
+    if (sameTitle) exam.title = `${exam.title} #${sameTitle + 1}`;
+    session.exams.push(exam);
+    persist(sessionId, session);
+    send("done", { exam: publicExam(exam), usage: session.usage });
+  } catch (err) {
+    send("error", { error: apiErrorMessage(err) });
+  } finally {
+    session.buildingExam = false;
+    persist(sessionId, session);
+    res.end();
+  }
+});
+
+app.post("/api/exams/:examId/start", async (req, res) => {
+  const found = await examFor(req, res);
+  if (!found) return;
+  const { session, exam, sessionId } = found;
+  if (exam.status === "ready") {
+    const t = Number(req.body?.timerMinutes);
+    exam.attempt = { startedAt: new Date().toISOString(), timerMinutes: t > 0 ? Math.min(t, 600) : null, answers: {} };
+    exam.status = "in_progress";
+    await persist(sessionId, session);
+  }
+  res.json(publicExam(exam));
+});
+
+// Autosave while taking the exam.
+app.post("/api/exams/:examId/answers", async (req, res) => {
+  const found = await examFor(req, res);
+  if (!found) return;
+  const { session, exam, sessionId } = found;
+  if (exam.status !== "in_progress") return res.status(409).json({ error: "This exam isn't in progress" });
+  exam.attempt.answers = { ...exam.attempt.answers, ...cleanAnswers(req.body?.answers, exam) };
+  saveSession(sessionId, session); // no "recent" bump for autosaves
+  res.json({ ok: true });
+});
+
+app.post("/api/exams/:examId/submit", async (req, res) => {
+  const found = await examFor(req, res);
+  if (!found) return;
+  const { session, exam, sessionId } = found;
+  if (exam.status !== "in_progress") return res.status(409).json({ error: "This exam isn't in progress" });
+  if (exam.grading) return res.status(409).json({ error: "Already grading" });
+  exam.grading = true;
+  try {
+    exam.attempt.answers = { ...exam.attempt.answers, ...cleanAnswers(req.body?.answers, exam) };
+    exam.attempt.submittedAt = new Date().toISOString();
+    exam.attempt.result = await gradeExam(client, exam, exam.attempt.answers, (kind, usage) => recordUsage(sessionId, session, kind, usage));
+    exam.status = "graded";
+    await persist(sessionId, session);
+    res.json({ exam: publicExam(exam), usage: session.usage });
+  } catch (err) {
+    exam.attempt.submittedAt = undefined;
+    res.status(500).json({ error: apiErrorMessage(err) });
+  } finally {
+    delete exam.grading;
+  }
+});
+
+app.post("/api/exams/:examId/retake", async (req, res) => {
+  const found = await examFor(req, res);
+  if (!found) return;
+  const { session, exam, sessionId } = found;
+  exam.status = "ready";
+  exam.attempt = null;
+  await persist(sessionId, session);
+  res.json(publicExam(exam));
+});
+
+// "Go over this with the tutor": turn an exam problem into a regular guided problem.
+app.post("/api/exams/:examId/review/:problemId", async (req, res) => {
+  const found = await examFor(req, res);
+  if (!found) return;
+  const { session, exam, sessionId } = found;
+  const xp = exam.problems.find((p) => p.id === req.params.problemId);
+  if (!xp) return res.status(404).json({ error: "No such problem" });
+  if (!session.problems.some((p) => p.id === xp.reviewProblemId)) {
+    const n = exam.problems.indexOf(xp) + 1;
+    const problem = {
+      id: crypto.randomUUID(), status: "todo", label: `PE${n}`, title: xp.title, statement: xp.statement, topic: xp.topic,
+      source: exam.title, materialIndex: -1, page: 0, has_figure: false, points: xp.points, reference_answer: xp.final_answer,
+    };
+    session.problems.push(problem);
+    xp.reviewProblemId = problem.id;
+    await persist(sessionId, session);
+  }
+  res.json({ problemId: xp.reviewProblemId, state: publicState(session) });
+});
+
+app.delete("/api/exams/:examId", async (req, res) => {
+  const found = await examFor(req, res);
+  if (!found) return;
+  const { session, exam, sessionId } = found;
+  session.exams = session.exams.filter((x) => x !== exam);
+  await persist(sessionId, session);
+  res.json({ ok: true });
 });
 
 app.post("/api/problems/status", async (req, res) => {

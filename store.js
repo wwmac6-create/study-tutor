@@ -15,7 +15,7 @@ const FILES_DIR = path.join(DATA_DIR, "files");
 const sessionPath = (id) => path.join(SESSIONS_DIR, `${id}.json`);
 
 // Runtime-only fields that shouldn't be written to disk.
-const RUNTIME_KEYS = new Set(["busy", "extracting", "lastUsed"]);
+const RUNTIME_KEYS = new Set(["busy", "extracting", "lastUsed", "buildingExam", "grading"]);
 
 export async function loadSession(id) {
   try {

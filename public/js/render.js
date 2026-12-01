@@ -1,6 +1,7 @@
 import { marked } from "/vendor/marked/marked.esm.js";
 import katex from "/vendor/katex/katex.mjs";
 import DOMPurify from "/vendor/dompurify/purify.es.mjs";
+import { registerSim } from "./sims.js";
 
 /**
  * Renders tutor output: Markdown + LaTeX math + SVG diagrams, with
@@ -17,6 +18,10 @@ function renderBlock(md) {
   const stash = [];
   const keep = (html) => `%%STASH${stash.push(html) - 1}%%`;
   let s = md
+    // Interactive simulations: a placeholder now; main.js swaps in a sandboxed frame once the reply is complete.
+    .replace(/```sim\s*([\s\S]*?)```/g, (_, code) =>
+      keep(`<div class="sim-slot" data-sim-id="${registerSim(code.trim())}"><span class="sim-pending">Interactive simulation</span></div>`))
+    .replace(/```sim[\s\S]*$/, () => keep(`<div class="sim-slot building"><span class="sim-pending">Building an interactive simulation…</span></div>`))
     // Diagrams (complete, then a placeholder for one still streaming in).
     .replace(/```svg\s*([\s\S]*?)```/g, (_, svg) => keep(`<div class="diagram">${sanitizeSvg(svg)}</div>`))
     .replace(/```svg[\s\S]*$/, () => keep(`<div class="diagram pending">Drawing diagram…</div>`))

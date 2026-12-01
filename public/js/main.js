@@ -1,5 +1,7 @@
 import { renderRich, renderMarkdown, renderMathText, hasMath } from "./render.js";
 import { setupMathInput } from "./mathinput.js";
+import { setupExams } from "./exams.js";
+import { hydrateSims } from "./sims.js";
 import * as speech from "./speech.js";
 import { prepareFiles, forUpload, fileIcon, ACCEPT } from "./uploads.js";
 import { Recorder } from "./recorder.js";
@@ -30,6 +32,7 @@ let busy = false; // waiting on a tutor reply
 let controller = null;
 let listenAfterReply = false; // hands-free resumes only after a real reply, not a voice preview
 let uploading = false;
+let examsUI = null; // practice exams (set up below)
 
 function newSessionId() {
   const id = crypto.randomUUID();
@@ -170,6 +173,7 @@ function renderStudySet() {
   $("materialsList").replaceChildren(...materials.map((m) => el("li", { title: m.name }, el("span", { className: "badge", textContent: fileIcon(m.kind) }), el("span", { className: "name", textContent: m.name }))));
 
   renderProblemBar();
+  examsUI?.renderList();
 }
 
 function renderProblemBar() {
@@ -192,6 +196,10 @@ function startProblem(id) {
   renderStudySet();
   whenIdle(() => sendTurn({ problemId: p.id }));
 }
+
+$("visualizeBtn").addEventListener("click", () =>
+  whenIdle(() => sendTurn({ text: "Can you show me an interactive simulation that helps me understand the idea behind this problem? Please don't give away the answer." })),
+);
 
 $("doneNextBtn").addEventListener("click", () => {
   const cur = study.problems.find((x) => x.id === study.currentProblemId);
@@ -334,12 +342,20 @@ function addTutorTurn(initial = "") {
     if (nearBottom) scrollToBottom();
   };
   render();
+  if (initial) hydrateSims(body); // a finished reply loaded from history
   return {
     node,
     get text() { return raw; },
     append(t) {
       raw += t;
       frame ||= requestAnimationFrame(render);
+    },
+    // The reply is complete: render once more and start any simulations. (Not during streaming,
+    // because re-rendering would restart them on every new word.)
+    finish() {
+      if (frame) cancelAnimationFrame(frame);
+      render();
+      hydrateSims(body);
     },
   };
 }
@@ -407,10 +423,12 @@ async function sendTurn({ text = "", problemId = null, topic = null } = {}) {
       }
     }
     spoken?.end();
+    tutor.finish();
     if (!voice) setStatus("Ready");
   } catch (err) {
     if (err.name === "AbortError") {
       tutor.append(tutor.text ? " …" : "_(interrupted)_");
+      tutor.finish();
     } else {
       speech.stop();
       tutor.node.remove();
@@ -465,6 +483,28 @@ function updateMathPreview() {
 }
 
 const mathEditor = setupMathInput({ button: $("mathBtn"), panel: $("mathPanel"), textarea: textInput, onChange: autosize });
+
+// ---------- Practice exams ----------
+examsUI = setupExams({
+  getSessionId: () => sessionId,
+  getStudy: () => study,
+  mathPanelTemplate: $("mathPanel"),
+  onUsage: renderUsage,
+  onShow: () => {
+    abortListening();
+    mathEditor.close({ focusText: false });
+    setSidebarOpen(false);
+  },
+  // "Go over this with the tutor" from exam results: it's now a regular problem in the list.
+  onReview: (problemId, state) => {
+    study = state;
+    renderStudySet();
+    startProblem(problemId);
+  },
+});
+// Clicking a problem or topic in the sidebar returns to the chat.
+$("problemList").addEventListener("click", () => examsUI.close(), true);
+$("topicList").addEventListener("click", () => examsUI.close(), true);
 
 // Enter sends; Shift+Enter adds a new line. Ignore Enter while an input method is composing text.
 textInput.addEventListener("keydown", (e) => {
@@ -808,6 +848,7 @@ function relativeTime(iso) {
 
 // Reset everything on screen that belongs to one session.
 function clearSessionUI() {
+  examsUI?.reset();
   abortReply();
   abortListening();
   attachments = [];

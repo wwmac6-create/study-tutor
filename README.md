@@ -7,6 +7,8 @@ An AI tutor for STEM homework and exam prep, built on Claude. Drop in your lectu
 - **Upload study materials.** PDFs, Word (.docx), screenshots, and photos. Each problem is extracted with its math as LaTeX, along with a cheat sheet of the formulas and conventions in your notes.
 - **Guided tutoring.** One step at a time, using your course's notation. Answer keys in your materials are used to check your work but never revealed.
 - **Visual explanations.** Equations rendered with KaTeX, a "board" for givens and worked steps, and simple SVG diagrams.
+- **Predicted practice exams.** Upload past exams and the app compares them to find the topics and problem styles that keep coming up. It then writes a new exam weighted toward what's most likely next. Every answer key is checked by an independent solve. Take it with an optional timer and get partial-credit grading with a breakdown by topic.
+- **Interactive simulations.** The tutor can build small interactive visuals (sliders, animations, graphs) to build intuition. They run in a sandboxed iframe with no network access.
 - **Formula input.** A MathLive editor: type `x^2`, `v_0`, `a/b`, `theta` and it formats as you go.
 - **Text or voice.** Voice mode reads replies aloud. On-device speech recognition uses Whisper in the browser, so audio never leaves your computer.
 - **Progress and sessions.** Problems are marked as you finish them, and sessions are saved to disk. Switch between sessions, rename them, or delete them.
@@ -50,9 +52,10 @@ markdown + KaTeX + board rendering      sessions persisted in data/sessions/
 
 - `server.js`: API routes, sessions, streaming, token accounting
 - `extract.js`: one-time problem and cheat-sheet extraction (structured outputs)
+- `exam.js`: practice exams (analyze past exams, write problems, verify independently, grade)
 - `files.js`: uploads to the Files API, Word conversion, single-page PDF extraction
 - `store.js`: JSON persistence in `data/`
-- `public/js/`: UI (`main.js`), rendering (`render.js`), formula editor, speech in and out
+- `public/js/`: UI (`main.js`), rendering (`render.js`), practice exams (`exams.js`), sandboxed simulations (`sims.js`), formula editor, speech in and out
 
 ## Privacy
 
